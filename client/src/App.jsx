@@ -1,42 +1,55 @@
+
+// client/src/App.jsx
+
 import React, { useEffect, useState } from "react";
+
 import NavBar from "./components/NavBar";
 import EntryForm from "./components/EntryForm";
 import EntryList from "./components/EntryList";
+import AdminLogin from "./components/AdminLogin";
+import AddStudentForm from "./components/AddStudentForm";
 
-// Dynamically get the backend host (works on laptop and mobile)
 const getBackendHost = () => {
-  // Replace port 4000 if your backend uses another port
-  const host = window.location.hostname; // laptop IP or localhost
-  return `http://${host}:4000`;
+  return `http://${window.location.hostname}:4000`;
 };
 
 function App() {
   const [entries, setEntries] = useState([]);
   const [search, setSearch] = useState("");
-  const [view, setView] = useState("home"); // 'home' or 'addEntry'
+  const [view, setView] = useState("home");
   const [filteredEntries, setFilteredEntries] = useState([]);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const API_BASE = getBackendHost();
 
-  // Fetch all entries
+  // -----------------------------------------
+  // FETCH ATTENDANCE RECORDS
+  // -----------------------------------------
+
   const fetchEntries = async () => {
     try {
       const res = await fetch(`${API_BASE}/api/entries`);
+
+      if (!res.ok) {
+        throw new Error("Unable to fetch attendance records.");
+      }
+
       const data = await res.json();
 
-      // Prepare entries: only those without exit_time
+      setEntries(data);
+
       const activeEntries = data
-        .filter((e) => !e.exit_time)
-        .map((e) => ({
-          ...e,
-          entryTime: e.entry_time,
-          photo: e.photo_path,
+        .filter((entry) => !entry.exit_time)
+        .map((entry) => ({
+          ...entry,
+          entryTime: entry.entry_time,
+          photo: entry.photo_path,
         }));
 
-      setEntries(data);
       setFilteredEntries(activeEntries);
+
     } catch (err) {
-      console.error("Failed to fetch entries:", err);
+      console.error("Fetch entries error:", err);
     }
   };
 
@@ -44,54 +57,116 @@ function App() {
     fetchEntries();
   }, []);
 
-  // Add new entry
-  const handleAddEntry = async (newEntry) => {
+  // -----------------------------------------
+  // MANUAL STAFF / VISITOR ENTRY
+  // -----------------------------------------
+
+  const handleAddEntry = async (formData) => {
     try {
       const res = await fetch(`${API_BASE}/api/entries`, {
         method: "POST",
-        body: newEntry, // FormData
+        body: formData,
       });
 
-      if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
 
-      setEntries([...entries, data]);
+      if (!res.ok) {
+        throw new Error(data.error || "Unable to record entry.");
+      }
+
+      await fetchEntries();
+
       setView("home");
 
-      // Update filtered entries
-      setFilteredEntries((prev) => [
-        ...prev,
-        {
-          ...data,
-          entryTime: data.entry_time,
-          photo: data.photo_path,
-        },
-      ]);
     } catch (err) {
-      console.error("Failed to add entry:", err);
+      console.error("Add entry error:", err);
+      alert(err.message || "Failed to record entry.");
     }
   };
 
-  // Mark exit
+  // -----------------------------------------
+  // STUDENT SCAN COMPLETED
+  // -----------------------------------------
+
+  const handleAttendanceRecorded = async () => {
+    await fetchEntries();
+  };
+
+  // -----------------------------------------
+  // MANUAL EXIT
+  // -----------------------------------------
+
   const handleMarkExit = async (id) => {
     try {
-      await fetch(`${API_BASE}/api/entries/${id}/exit`, { method: "PATCH" });
-      fetchEntries();
+      const res = await fetch(
+        `${API_BASE}/api/entries/${id}/exit`,
+        { method: "PATCH" }
+      );
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || "Unable to mark exit.");
+      }
+
+      await fetchEntries();
+
     } catch (err) {
-      console.error("Failed to mark exit:", err);
+      console.error("Mark exit error:", err);
+      alert(err.message);
     }
   };
 
-  // Search function
+  // -----------------------------------------
+  // ADMIN LOGIN
+  // -----------------------------------------
+
+  const handleAdminLogin = async (username, password) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/login`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+        }),
+      });
+
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        setIsAdmin(true);
+        setView("addStudent");
+        alert("Admin login successful!");
+      } else {
+        alert(data.message || "Invalid username or password.");
+      }
+
+    } catch (err) {
+      console.error("Admin login error:", err);
+      alert("Unable to connect to the server.");
+    }
+  };
+
+  // -----------------------------------------
+  // SEARCH ACTIVE ENTRIES
+  // -----------------------------------------
+
   const handleSearch = () => {
-    const searchLower = search.toLowerCase();
+    const query = search.toLowerCase().trim();
+
     const filtered = entries
-      .filter((e) => !e.exit_time)
-      .filter(
-        (entry) =>
-          entry.name.toLowerCase().includes(searchLower) ||
-          (entry.rollNo && entry.rollNo.toLowerCase().includes(searchLower))
-      )
+      .filter((entry) => !entry.exit_time)
+      .filter((entry) => {
+        return (
+          (entry.name || "").toLowerCase().includes(query) ||
+          (entry.admission_no || "").toLowerCase().includes(query) ||
+          (entry.barcode || "").toLowerCase().includes(query) ||
+          (entry.department || "").toLowerCase().includes(query)
+        );
+      })
       .map((entry) => ({
         ...entry,
         entryTime: entry.entry_time,
@@ -103,37 +178,60 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gray-100">
+
       <NavBar
         view={view}
         onAddEntry={() => setView("addEntry")}
         onHome={() => setView("home")}
+        onAdminLogin={() => setView("adminLogin")}
       />
 
       <div className="max-w-5xl mx-auto p-6">
+
         {view === "home" && (
           <>
-            {/* Search */}
             <div className="flex flex-col md:flex-row gap-2 mb-4">
+
               <input
                 type="text"
-                placeholder="Search by Name or Roll/ID"
+                placeholder="Search by Name, Admission Number or Barcode"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="border p-2 rounded flex-1"
               />
+
               <button
                 onClick={handleSearch}
                 className="bg-blue-600 text-white px-4 py-2 rounded"
               >
                 Search
               </button>
+
             </div>
 
-            <EntryList entries={filteredEntries} onMarkExit={handleMarkExit} />
+            <EntryList
+              entries={filteredEntries}
+              onMarkExit={handleMarkExit}
+            />
           </>
         )}
 
-        {view === "addEntry" && <EntryForm onSubmitted={handleAddEntry} />}
+        {view === "addEntry" && (
+          <EntryForm
+            API_BASE={API_BASE}
+            onSubmitted={handleAddEntry}
+            onAttendanceRecorded={handleAttendanceRecorded}
+          />
+        )}
+
+        {view === "adminLogin" && (
+          <AdminLogin onLogin={handleAdminLogin} />
+        )}
+
+        {isAdmin && view === "addStudent" && (
+          <AddStudentForm API_BASE={API_BASE} />
+        )}
+
       </div>
     </div>
   );
